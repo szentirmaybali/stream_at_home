@@ -25,6 +25,7 @@ Only qBittorrent is tunnelled. Jellyfin, Immich, Sonarr, Radarr and Prowlarr sta
 - `qbittorrent` runs with `network_mode: "service:gluetun"`, so it shares that network namespace and cannot bypass the tunnel.
 - The WebUI port is published on `gluetun` instead of qBittorrent.
 - gluetun carries a network alias `qbittorrent`, so `http://qbittorrent:8080` inside the stack still works and the Sonarr/Radarr download client settings do not change.
+- The overlay changes networking only: app configs and Immich Postgres stay under `APPDATA_ROOT`, and torrents stay under `${DATA_ROOT}/torrents` (seen as `/data/torrents` inside the container). Save paths and port settings in Sonarr/Radarr do not change.
 
 ## Requirements
 

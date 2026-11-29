@@ -21,8 +21,8 @@ This repository is the *infrastructure*: the Compose file, the installer, the fo
 - **Playback that just works** — Jellyfin scans only the finished `Movies` / `TV Shows` folders, never the download directory.
 - **Photos included** — Immich runs alongside with its own Postgres, Valkey and machine-learning container.
 - **Reproducible** — every image is pinned to `tag@sha256:…`, so a `pull` six months later gives you the same stack.
-- **Idempotent installer** — one script installs Docker, creates the `.env` with a generated database password, prepares the folders (including qBittorrent's save paths), starts everything and waits for health.
-- **Predictable storage** — a single `${MEDIA_ROOT}` with a fixed tree keeps hardlinks and atomic moves inside one filesystem.
+- **Idempotent installer** — one script installs Docker, creates the `.env` with a generated database password, prepares the folder layout, starts everything and waits for health.
+- **Split storage** — `DATA_ROOT` lives on an external drive for large data (torrents, media, Immich library and ML cache); `APPDATA_ROOT` stays on the system disk for app configs and the Immich Postgres database. Hardlinks stay reliable when downloads and the library share the same filesystem under `DATA_ROOT`.
 - **VPN opt-in (advanced)** — one extra Compose file puts qBittorrent behind a WireGuard tunnel with a real kill switch, while the rest of the stack stays on the LAN. Not needed for the standard setup; see [Advanced / Optional](#advanced--optional).
 
 ---
@@ -90,7 +90,7 @@ flowchart LR
     class T,M store;
 ```
 
-**Flow:** Prowlarr syncs your indexers into Sonarr and Radarr. Those two search, pick a release, and hand the torrent to qBittorrent. Completed downloads land in `${MEDIA_ROOT}/torrents/completed`; the arrs import them (hardlink when possible) into `${MEDIA_ROOT}/media`. Jellyfin only ever sees the finished library. Immich is deliberately independent — its own database, cache and storage tree.
+**Flow:** Prowlarr syncs your indexers into Sonarr and Radarr. Those two search, pick a release, and hand the torrent to qBittorrent. Completed downloads land in `${DATA_ROOT}/torrents/completed`; the arrs import them (hardlink when possible) into `${DATA_ROOT}/media` (same filesystem under `DATA_ROOT`). Jellyfin only ever sees the finished library. Immich stores uploads and ML cache under `DATA_ROOT` while its Postgres data lives under `APPDATA_ROOT`.
 
 ---
 
@@ -102,7 +102,7 @@ flowchart LR
 
 **Pin by tag *and* digest.** `latest` tags are banned. Each image line carries an exact tag and `sha256` digest. Upgrades are a conscious edit of that line followed by `pull` and `up -d` — never an accidental side effect of a restart.
 
-**One data root, one view of it.** Everything lives under `MEDIA_ROOT`. Sonarr/Radarr see it as `/data`, qBittorrent sees `torrents/` as `/data/torrents` — the same path the arrs use — and Jellyfin sees `media/` as `/data/media`. Because qBittorrent and the arrs agree on the download path, imports need no Remote Path Mapping. And because downloads and the library are on the same filesystem, imports can hardlink instead of copying — instant, space-free, and seed-friendly.
+**Two roots, one consistent view.** Large data lives on the external drive as `DATA_ROOT`: torrents under `/data/torrents` (seen the same way by qBittorrent and by Sonarr/Radarr), and the media library under `/data/media` for the arrs and Jellyfin. Because those paths match, imports need no Remote Path Mapping and can hardlink when on the same filesystem. App configuration (and Immich’s Postgres data) lives under `APPDATA_ROOT` (often on the system disk) so the big media drive can be formatted or replaced without touching your service configs.
 
 **Containers talk by service name, not host IP.** Prowlarr reaches Sonarr at `http://sonarr:8989`; Sonarr and Radarr reach qBittorrent at `qbittorrent:8080`. Host-published ports are for *you*, not for other containers. (This one is learned the hard way: a container calling `192.168.x.x:8989` often gets nothing, while `sonarr:8989` answers immediately.)
 
@@ -121,7 +121,7 @@ flowchart LR
 ├── docker-compose.yml    # 9 services, pinned images, health checks, log caps
 ├── docker-compose.vpn.yml  # optional (advanced) overlay: qBittorrent behind WireGuard
 ├── install.sh            # idempotent installer (Docker, .env, folders, qBittorrent paths, start, wait)
-├── setup-folders.sh      # creates the data tree under MEDIA_ROOT
+├── setup-folders.sh      # creates the folder trees under APPDATA_ROOT and DATA_ROOT
 ├── .env.example          # template; the real .env is generated and gitignored
 ├── README.md             # this file
 ├── README.hu.md          # Hungarian version
@@ -141,7 +141,7 @@ flowchart LR
 | OS | Debian / Ubuntu / Linux Mint (x86_64 or arm64) |
 | Docker | Docker CE + Compose plugin — installed automatically if missing |
 | RAM | ~4 GB (Immich ML is the hungry one) |
-| Disk | a data drive mounted at `MEDIA_ROOT` (created if missing) |
+| Disk | an external/data drive mounted for `DATA_ROOT` (created if missing) |
 | Access | a normal user with sudo — the installer reads your UID/GID, nothing is tied to UID 1000 |
 
 ### 1. Clone
@@ -151,10 +151,16 @@ git clone https://github.com/szentirmaybali/stream_at_home.git
 cd stream_at_home
 ```
 
-That is the whole preparation. The installer creates `/srv/stream-at-home` (or the path you pass) with the right ownership, installs Docker if needed, and generates the secrets. If your media drive is mounted elsewhere, point the installer at it:
+That is the whole preparation. The installer installs Docker if needed, generates secrets, and sets up the folder trees. By default `APPDATA_ROOT` is created under your home directory (for example `/home/youruser/appdata`) for app configs and the Immich Postgres database. `DATA_ROOT` is where large data goes (torrents, media, Immich library and ML cache). If you do not pass anything, the installer will list mounted drives (via `lsblk`/`findmnt` when available) and ask you to choose `DATA_ROOT`. You can also set it explicitly:
 
 ```bash
-MEDIA_ROOT=/mnt/media ./install.sh
+DATA_ROOT=/mnt/media ./install.sh
+```
+
+`APPDATA_ROOT` can also be overridden if you want configs on a different disk:
+
+```bash
+APPDATA_ROOT=/srv/appdata DATA_ROOT=/mnt/media ./install.sh
 ```
 
 ### 2. Install
@@ -193,9 +199,9 @@ Immich       http://<host-ip>:2283
 3. Installs Docker CE + the Compose plugin from Docker's official repository when missing, and starts the Docker service.
 4. Adds the user to the `docker` group (effective after the next login).
 5. Creates `.env` from `.env.example` with a random `DB_PASSWORD`, the detected UID/GID and the system timezone; `chmod 600`.
-6. Creates `MEDIA_ROOT` (with `sudo` when the parent is root-owned, then hands it to the invoking user) and the data tree with the target ownership (existing subdirectories are left alone).
-7. Seeds `appdata/qbittorrent/qBittorrent/config/qBittorrent.conf` when it is missing, with `/data/torrents/completed` and `/data/torrents/incomplete` as the save paths. An existing (possibly user-edited) config is never overwritten.
-8. Pulls the pinned images, runs `docker compose up -d --remove-orphans`, and polls all six HTTP endpoints (up to ~3 minutes).
+6. Determines `APPDATA_ROOT` and `DATA_ROOT` (defaults: `APPDATA_ROOT` under the invoking user’s home, e.g. `/home/<user>/appdata`; `DATA_ROOT` defaults to `/srv/stream-at-home-data` if not set). If you run interactively without setting `DATA_ROOT`, the installer lists mounted drives (using `lsblk`/`findmnt` when available) and prompts you to choose it. `DATA_ROOT=/path ./install.sh` overrides the data root.
+7. Creates the required directory trees under `APPDATA_ROOT` and `DATA_ROOT` with the target ownership (existing subdirectories are left alone). Seeds `APPDATA_ROOT/appdata/qbittorrent/qBittorrent/config/qBittorrent.conf` when it is missing with `/data/torrents/completed` and `/data/torrents/incomplete` as save paths; an existing config is never overwritten.
+8. Pulls the pinned images, runs `docker compose up -d --remove-orphans`, and polls all six HTTP endpoints (up to ~3 minutes). The summary lists `APPDATA_ROOT` and `DATA_ROOT` and notes that large data lives on the external drive.
 
 The stack runs fine without a VPN. The tunnel is an optional, advanced-only extra — see [Advanced / Optional](#advanced--optional) at the end of this document.
 
@@ -219,9 +225,9 @@ The stack runs fine without a VPN. The tunnel is an optional, advanced-only extr
 >
 > | Same file on disk | qBittorrent sees | Sonarr / Radarr see | Jellyfin sees |
 > |---|---|---|---|
-> | `${MEDIA_ROOT}/torrents/completed` | `/data/torrents/completed` | `/data/torrents/completed` | — |
-> | `${MEDIA_ROOT}/media/Movies` | — | `/data/media/Movies` | `/data/media/Movies` |
-> | `${MEDIA_ROOT}/media/TV Shows` | — | `/data/media/TV Shows` | `/data/media/TV Shows` |
+> | `${DATA_ROOT}/torrents/completed` | `/data/torrents/completed` | `/data/torrents/completed` | — |
+> | `${DATA_ROOT}/media/Movies` | — | `/data/media/Movies` | `/data/media/Movies` |
+> | `${DATA_ROOT}/media/TV Shows` | — | `/data/media/TV Shows` | `/data/media/TV Shows` |
 
 qBittorrent and the arrs share the same `/data/torrents/...` paths, so the download client settings line up directly — no Remote Path Mapping.
 
@@ -230,26 +236,29 @@ qBittorrent and the arrs share the same `/data/torrents/...` paths, so the downl
 ## Data layout
 
 ```text
-${MEDIA_ROOT}/
+${APPDATA_ROOT}/
 ├── appdata/
 │   ├── sonarr/
 │   ├── radarr/
 │   ├── prowlarr/
 │   ├── qbittorrent/
 │   └── jellyfin/
-├── media/
-│   ├── Movies/
-│   └── TV Shows/
+└── immich/
+    └── postgres/       # Immich database
+
+${DATA_ROOT}/
 ├── torrents/
 │   ├── completed/
 │   └── incomplete/
+├── media/
+│   ├── Movies/
+│   └── TV Shows/
 └── immich/
     ├── library/        # uploaded photos and videos
-    ├── postgres/       # Immich database
     └── model-cache/    # ML models
 ```
 
-`appdata/` holds every service's config and SQLite database. Back it up; treat it as the crown jewels.
+Configs (under `${APPDATA_ROOT}/appdata`) and the Immich Postgres data (under `${APPDATA_ROOT}/immich/postgres`) are the crown jewels. Back them up carefully. Large media and downloads live under `${DATA_ROOT}` and can often be re-acquired, but `${DATA_ROOT}/immich/library` is your photo/video library and should not be treated as disposable.
 
 ---
 
@@ -258,13 +267,13 @@ ${MEDIA_ROOT}/
 ### Status and logs
 
 ```bash
-set -a; . ./.env; set +a   # MEDIA_ROOT a .env-ből
+set -a; . ./.env; set +a   # APPDATA_ROOT and DATA_ROOT from .env
 docker compose ps
 docker compose logs --tail=100 sonarr
 docker compose logs -f immich-server
 docker compose restart qbittorrent
 sudo ss -tulpn | grep -E '8989|7878|9696|8080|8096|2283'
-df -h "$MEDIA_ROOT"
+df -h "$DATA_ROOT"
 ```
 
 ### Updating an image
@@ -280,15 +289,14 @@ docker compose pull
 docker compose up -d
 ```
 
-### Upgrading from the previous layout
+### Upgrading from the previous layout (single `MEDIA_ROOT` → split `APPDATA_ROOT`/`DATA_ROOT`)
 
-qBittorrent used to mount `${MEDIA_ROOT}/torrents` at `/torrents`; it now mounts at `/data/torrents`, the same path Sonarr and Radarr use. Files on disk do not move — only the path inside the container changed, so this is a one-time, deliberate break. Fresh installs already get the paths below seeded into `qBittorrent.conf` by the installer; follow this section only when carrying over an older config:
+Older installs used a single `${MEDIA_ROOT}` for everything. The new layout splits data:
 
-1. Restart qBittorrent: `docker compose up -d qbittorrent`.
-2. In **qBittorrent → Options → Downloads**, change the default save path from `/torrents/completed` to `/data/torrents/completed` and the incomplete path from `/torrents/incomplete` to `/data/torrents/incomplete`.
-3. Check the qBittorrent download client in Sonarr/Radarr: it should use `/data/torrents/completed` and `/data/torrents/incomplete`, with **no** Remote Path Mapping.
-
-Anything still pointed at `/torrents/...` will not import until it is corrected.
+- **Move to `APPDATA_ROOT`**: `${MEDIA_ROOT}/appdata` → `${APPDATA_ROOT}/appdata`, and `${MEDIA_ROOT}/immich/postgres` → `${APPDATA_ROOT}/immich/postgres` (create `${APPDATA_ROOT}/immich` if needed). App configs and the Immich Postgres database must stay together under `APPDATA_ROOT`.
+- **Move to `DATA_ROOT`**: `${MEDIA_ROOT}/torrents` → `${DATA_ROOT}/torrents`, `${MEDIA_ROOT}/media` → `${DATA_ROOT}/media`, `${MEDIA_ROOT}/immich/library` → `${DATA_ROOT}/immich/library`, and `${MEDIA_ROOT}/immich/model-cache` → `${DATA_ROOT}/immich/model-cache`.
+- Stop the stack, copy/move the directories to the new locations (preserve ownership; files can be large), set `APPDATA_ROOT` and `DATA_ROOT` in `.env`, then run `docker compose up -d`.
+- qBittorrent save paths must be `/data/torrents/completed` and `/data/torrents/incomplete` inside the container (the installer seeds this for fresh installs). If you carried over an old `qBittorrent.conf`, update those paths in **qBittorrent → Options → Downloads** and ensure Sonarr/Radarr still use `qbittorrent:8080` with no Remote Path Mapping.
 
 ### Backup
 
@@ -296,12 +304,15 @@ Anything still pointed at `/torrents/...` will not import until it is corrected.
 set -a; . ./.env; set +a
 docker compose down
 mkdir -p backups
-tar czf "backups/stream-$(date +%F).tar.gz" -C "$MEDIA_ROOT" appdata immich
+# Back up app configs and Immich Postgres (from APPDATA_ROOT)
+tar czf "backups/stream-appdata-$(date +%F).tar.gz" -C "$APPDATA_ROOT" appdata immich/postgres
+# Back up Immich library (from DATA_ROOT) — large; torrents/media are usually re-acquirable
+tar czf "backups/stream-immich-library-$(date +%F).tar.gz" -C "$DATA_ROOT" immich/library
 cp .env backups/
 docker compose up -d
 ```
 
-`appdata/` and `immich/` are the important parts (configs, Immich library and its database). `media/` and `torrents/` can be re-acquired, so they are usually left out of the small backup; add them if you want a full snapshot. `backups/` and `.env` are gitignored.
+Prioritize `${APPDATA_ROOT}/appdata` and `${APPDATA_ROOT}/immich/postgres` (configs and the Immich database). `${DATA_ROOT}/immich/library` is your photos/videos and should be backed up separately (it can be large). `torrents/` and `media/` can often be re-acquired; include them only if you want a full snapshot. `backups/` and `.env` are gitignored.
 
 > Losing `DB_PASSWORD` means losing access to the Immich database. Keep a copy of `.env` somewhere safe, separate from the host.
 
@@ -310,7 +321,10 @@ docker compose up -d
 ```bash
 set -a; . ./.env; set +a
 docker compose down
-tar xzf backups/stream-YYYY-MM-DD.tar.gz -C "$MEDIA_ROOT"
+# Restore appdata/postgres into APPDATA_ROOT
+tar xzf backups/stream-appdata-YYYY-MM-DD.tar.gz -C "$APPDATA_ROOT"
+# Restore Immich library into DATA_ROOT (if you backed it up)
+tar xzf backups/stream-immich-library-YYYY-MM-DD.tar.gz -C "$DATA_ROOT"
 cp backups/.env .env && chmod 600 .env
 docker compose up -d
 ```
@@ -332,9 +346,9 @@ docker compose up -d
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `permission denied` on `docker compose` | docker group not active in this shell | `newgrp docker`, or log out and back in |
-| `MEDIA_ROOT is not set` when running compose manually | no `.env` yet | `cp .env.example .env`, edit `MEDIA_ROOT`, then `docker compose config -q` |
+| `APPDATA_ROOT`/`DATA_ROOT` not set when running compose manually | no `.env` yet | `cp .env.example .env`, set `APPDATA_ROOT` and `DATA_ROOT`, then `docker compose config -q` |
 | `.env is configured for PUID:PGID … but … is …` | `.env` was generated by another user | run as that user, delete `.env` to regenerate, or edit `PUID`/`PGID` |
-| `permission denied` writing under `MEDIA_ROOT` | drive mounted with another owner | `sudo chown -R $(id -u):$(id -g) /path/to/media` |
+| `permission denied` writing under data paths | drive/filesystem owned by another user | `sudo chown -R $(id -u):$(id -g) "$DATA_ROOT" "$APPDATA_ROOT"` (adjust paths as needed) |
 | Sonarr/Radarr cannot reach qBittorrent | host IP used instead of service name | use `qbittorrent:8080` |
 | Prowlarr app test fails | same, or wrong API key | use `http://sonarr:8989` / `http://radarr:7878` and paste the API key |
 | Immich keeps restarting | Postgres not healthy or wrong `DB_PASSWORD` | `docker compose logs database`, check `.env` was not changed after first start |

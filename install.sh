@@ -3,9 +3,14 @@
 # stream_at_home — idempotent installer for Debian / Ubuntu / Mint
 #
 # Usage:
-#   ./install.sh                        # sudo prompts on the terminal
-#   SUDO_PASS=... ./install.sh          # non-interactive (SSH, cloud-init)
-#   MEDIA_ROOT=/mnt/media ./install.sh  # custom data root
+#   ./install.sh                           # sudo prompts on the terminal
+#   SUDO_PASS=... ./install.sh             # non-interactive (SSH, cloud-init)
+#   DATA_ROOT=/mnt/external ./install.sh   # external drive for the large data
+#   APPDATA_ROOT=/home/alice/appdata ./install.sh  # custom config/DB root
+#
+# Two roots: APPDATA_ROOT holds app configs + Immich Postgres (system disk),
+# DATA_ROOT holds torrents, media, Immich library and model cache (external
+# drive). Torrents and media stay on one filesystem so hardlinks work.
 #
 # The installer detects the invoking user and writes that user's
 # UID/GID into .env, so it is not tied to UID 1000 or to a fixed
@@ -17,12 +22,61 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_DIR"
 
-# MEDIA_ROOT=/path ./install.sh — overrides the value from .env / the template.
-REQUESTED_MEDIA_ROOT="${MEDIA_ROOT:-}"
+# DATA_ROOT=/path ./install.sh overrides the value from .env / the template.
+REQUESTED_DATA_ROOT="${DATA_ROOT:-}"
+# APPDATA_ROOT=/path ./install.sh overrides the home-based default.
+REQUESTED_APPDATA_ROOT="${APPDATA_ROOT:-}"
+DEFAULT_DATA_ROOT="/srv/stream-at-home-data"
 
 log()  { printf '\n\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\n\033[1;33m!\033[0m  %s\n' "$*"; }
 die()  { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Read one KEY=value line from .env without executing the whole file.
+env_value() {
+  local key="$1"
+  [ -f .env ] || return 0
+  sed -n "s/^${key}=//p" .env | tail -n 1
+}
+
+# Escape a value for the right-hand side of a sed |...| expression.
+sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+
+# Create or update one key in .env, preserving everything else.
+set_env_key() {
+  local key="$1" value="$2" esc
+  esc="$(sed_escape "$value")"
+  if grep -q "^${key}=" .env; then
+    sed -i "s|^${key}=.*|${key}=${esc}|" .env
+  else
+    printf '%s=%s\n' "$key" "$value" >> .env
+  fi
+}
+
+# Accept only absolute paths; strip trailing slashes (but keep "/").
+absolute_path() {
+  local p="$1"
+  case "$p" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+# Show mounted filesystems so the user can pick the external drive.
+# System partitions and virtual filesystems are hidden; /home is shown but
+# labelled in the prompt as usually being the system disk.
+list_mountpoints() {
+  if command -v lsblk >/dev/null 2>&1; then
+    lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT -nr 2>/dev/null \
+      | awk '$4 != "" && $4 != "/" && $4 !~ /^\/(boot|efi|proc|sys|dev|run|snap)(\/|$)/ && $3 !~ /^(squashfs|tmpfs|overlay)$/ { printf "  %-32s %s (%s, %s)\n", $4, $1, $2, $3 }'
+  elif command -v findmnt >/dev/null 2>&1; then
+    findmnt -rn -o TARGET,SOURCE,FSTYPE,SIZE 2>/dev/null \
+      | awk '$1 != "/" && $1 !~ /^\/(boot|efi|proc|sys|dev|run|snap)(\/|$)/ && $3 !~ /^(squashfs|tmpfs|overlay)$/ { printf "  %-32s %s (%s, %s)\n", $1, $2, $4, $3 }'
+  fi
+  return 0
+}
 
 # ------------------------------------------------------------
 # 1. Target user — whoever invoked the installer
@@ -65,6 +119,49 @@ if [ "$TARGET_UID" -eq 0 ]; then
 fi
 
 log "User: ${TARGET_USER} (UID:GID ${TARGET_UID}:${TARGET_GID})"
+
+# ------------------------------------------------------------
+# 1b. Storage roots — configs/DB on the system disk, big data external
+# ------------------------------------------------------------
+LEGACY_MEDIA_ROOT="$(env_value MEDIA_ROOT)"
+if [ -n "$LEGACY_MEDIA_ROOT" ]; then
+  warn "This .env still has MEDIA_ROOT=${LEGACY_MEDIA_ROOT}, which is no longer used.
+       App configs and Immich Postgres now live under APPDATA_ROOT; torrents,
+       media and the rest of Immich live under DATA_ROOT. Move your data once,
+       then remove the old line (or regenerate .env)."
+fi
+
+DEFAULT_APPDATA_ROOT="/home/${TARGET_USER}/appdata"
+if [ "$TARGET_UID" -eq 0 ]; then
+  ROOT_HOME="$(getent passwd root 2>/dev/null | cut -d: -f6)"
+  DEFAULT_APPDATA_ROOT="${ROOT_HOME:-/root}/appdata"
+  warn "No regular sudo caller found: app data will live in ${DEFAULT_APPDATA_ROOT}."
+fi
+
+APPDATA_ROOT_VALUE="${REQUESTED_APPDATA_ROOT:-$(env_value APPDATA_ROOT)}"
+[ -n "$APPDATA_ROOT_VALUE" ] || APPDATA_ROOT_VALUE="$DEFAULT_APPDATA_ROOT"
+APPDATA_ROOT_VALUE="$(absolute_path "$APPDATA_ROOT_VALUE")" \
+  || die "APPDATA_ROOT must be an absolute path: ${APPDATA_ROOT_VALUE}"
+
+DATA_ROOT_VALUE="${REQUESTED_DATA_ROOT:-$(env_value DATA_ROOT)}"
+if [ -z "$DATA_ROOT_VALUE" ]; then
+  if [ -t 0 ]; then
+    printf '\n'
+    log "Mounted filesystems (system partitions omitted):"
+    list_mountpoints || true
+    printf '  /home is usually on the system disk — pick it only if you really want it.\n'
+    printf '\n'
+    read -r -p "Data drive mountpoint for torrents/media/Immich (DATA_ROOT) [${DEFAULT_DATA_ROOT}]: " DATA_ROOT_VALUE
+    [ -n "$DATA_ROOT_VALUE" ] || DATA_ROOT_VALUE="$DEFAULT_DATA_ROOT"
+  else
+    DATA_ROOT_VALUE="$DEFAULT_DATA_ROOT"
+    warn "No DATA_ROOT given and no TTY: using ${DATA_ROOT_VALUE}. Re-run with DATA_ROOT=/mnt/external ./install.sh if your large data lives elsewhere."
+  fi
+fi
+DATA_ROOT_VALUE="$(absolute_path "$DATA_ROOT_VALUE")" \
+  || die "DATA_ROOT must be an absolute path: ${DATA_ROOT_VALUE}"
+
+log "Storage roots: APPDATA_ROOT=${APPDATA_ROOT_VALUE}, DATA_ROOT=${DATA_ROOT_VALUE}"
 
 # ------------------------------------------------------------
 # 2. sudo (or direct execution when already root)
@@ -204,9 +301,11 @@ if [ ! -f .env ]; then
     -e "s|^PGID=.*|PGID=${TARGET_GID}|" \
     -e "s|^TZ=.*|TZ=${TZ_VALUE}|" \
     -e "s|^DB_PASSWORD=.*|DB_PASSWORD=${DB_PASS}|" \
+    -e "s|^APPDATA_ROOT=.*|APPDATA_ROOT=$(sed_escape "$APPDATA_ROOT_VALUE")|" \
+    -e "s|^DATA_ROOT=.*|DATA_ROOT=$(sed_escape "$DATA_ROOT_VALUE")|" \
     .env
   unset DB_PASS
-  log ".env created (PUID:PGID ${TARGET_UID}:${TARGET_GID}, TZ ${TZ_VALUE}, random DB_PASSWORD)"
+  log ".env created (PUID:PGID ${TARGET_UID}:${TARGET_GID}, TZ ${TZ_VALUE}, random DB_PASSWORD, APPDATA_ROOT=${APPDATA_ROOT_VALUE}, DATA_ROOT=${DATA_ROOT_VALUE})"
 else
   log ".env already exists — keeping it"
 fi
@@ -215,10 +314,13 @@ if [ -f .env ] && [ ! -w .env ] && [ "$(id -u)" -ne 0 ]; then
   die "Cannot write .env (owned by $(stat -c '%U' .env)). Run the installer as that user or with sudo."
 fi
 
-if [ -n "$REQUESTED_MEDIA_ROOT" ]; then
-  sed -i "s|^MEDIA_ROOT=.*|MEDIA_ROOT=${REQUESTED_MEDIA_ROOT}|" .env
-  log "MEDIA_ROOT overridden: ${REQUESTED_MEDIA_ROOT}"
+# Refresh both roots on every run (env override wins over an existing .env).
+# The obsolete MEDIA_ROOT key is removed so nothing can pick it up later.
+if grep -q '^MEDIA_ROOT=' .env; then
+  sed -i '/^MEDIA_ROOT=/d' .env
 fi
+set_env_key APPDATA_ROOT "$APPDATA_ROOT_VALUE"
+set_env_key DATA_ROOT "$DATA_ROOT_VALUE"
 
 chmod 600 .env
 [ -r .env ] || die ".env is not readable by the current process."
@@ -232,7 +334,8 @@ set -a
 . ./.env
 set +a
 
-: "${MEDIA_ROOT:?MEDIA_ROOT is not set in .env}"
+: "${APPDATA_ROOT:?APPDATA_ROOT is not set in .env}"
+: "${DATA_ROOT:?DATA_ROOT is not set in .env}"
 [[ "$PUID" =~ ^[0-9]+$ ]] || die "PUID in .env is not numeric: $PUID"
 [[ "$PGID" =~ ^[0-9]+$ ]] || die "PGID in .env is not numeric: $PGID"
 
@@ -274,29 +377,33 @@ compose() { sudo_cmd docker compose "${COMPOSE_FILES[@]}" "$@"; }
 COMPOSE_HINT="docker compose ${COMPOSE_FILES[*]}"
 
 # ------------------------------------------------------------
-# 6. Data root and directory tree
+# 6. Storage roots and directory tree
 # ------------------------------------------------------------
-if [ ! -d "$MEDIA_ROOT" ]; then
-  log "Creating data root: $MEDIA_ROOT"
-  # /srv root tulajdonú, ezért a létrehozás sudo-val megy (root módban sudo_cmd = "$@").
-  sudo_cmd mkdir -p "$MEDIA_ROOT" || die "Cannot create ${MEDIA_ROOT}. Create it manually or use MEDIA_ROOT=/path."
-fi
+# Both roots may live on differently mounted filesystems (and often do).
+for root in "$APPDATA_ROOT" "$DATA_ROOT"; do
+  if [ ! -d "$root" ]; then
+    log "Creating root: $root"
+    # A szülő root tulajdonú lehet, ezért sudo-val megy (root módban sudo_cmd = "$@").
+    sudo_cmd mkdir -p "$root" || die "Cannot create ${root}. Create it manually or pass APPDATA_ROOT=/path / DATA_ROOT=/path."
+  fi
 
-if [ "$(id -u)" -eq 0 ] || [ ! -w "$MEDIA_ROOT" ]; then
-  # Keep the data root writable for the target UID, even on re-runs.
-  sudo_cmd chown "$TARGET_UID:$TARGET_GID" "$MEDIA_ROOT" || die "Cannot chown ${MEDIA_ROOT} to ${TARGET_UID}:${TARGET_GID}."
-  sudo_cmd chmod 2775 "$MEDIA_ROOT" || warn "Could not set group-writable permissions on ${MEDIA_ROOT}."
-fi
+  if [ "$(id -u)" -eq 0 ] || [ ! -w "$root" ]; then
+    # Keep roots writable for the target UID, even on re-runs.
+    sudo_cmd chown "$TARGET_UID:$TARGET_GID" "$root" || die "Cannot chown ${root} to ${TARGET_UID}:${TARGET_GID}."
+    sudo_cmd chmod 2775 "$root" || warn "Could not set group-writable permissions on ${root}."
+  fi
 
-[ -w "$MEDIA_ROOT" ] || die "$MEDIA_ROOT exists but is not writable by $(id -un). Fix it with: sudo chown -R ${TARGET_UID}:${TARGET_GID} ${MEDIA_ROOT}"
+  [ -w "$root" ] || die "$root exists but is not writable by $(id -un). Fix it with: sudo chown -R ${TARGET_UID}:${TARGET_GID} ${root}"
+done
 
-log "Preparing data directories..."
-MEDIA_ROOT="$MEDIA_ROOT" PUID="$TARGET_UID" PGID="$TARGET_GID" bash "$REPO_DIR/setup-folders.sh"
+log "Preparing directories in ${APPDATA_ROOT} and ${DATA_ROOT}..."
+APPDATA_ROOT="$APPDATA_ROOT" DATA_ROOT="$DATA_ROOT" PUID="$TARGET_UID" PGID="$TARGET_GID" \
+  bash "$REPO_DIR/setup-folders.sh"
 
 # Seed the LinuxServer qBittorrent config once. Save/temp paths then match
 # what Sonarr/Radarr use, so beginners only have to change the WebUI password.
 # An existing (possibly user-edited) config is never overwritten.
-QB_CONF="${MEDIA_ROOT}/appdata/qbittorrent/qBittorrent/config/qBittorrent.conf"
+QB_CONF="${APPDATA_ROOT}/appdata/qbittorrent/qBittorrent/config/qBittorrent.conf"
 if [ ! -e "$QB_CONF" ]; then
   QB_CONF_TMP="$(mktemp)"
   cat > "$QB_CONF_TMP" <<'EOF'
@@ -398,9 +505,11 @@ LAN addresses:
   Jellyfin     http://${HOST_IP}:8096
   Immich       http://${HOST_IP}:2283
 
-Data:          ${MEDIA_ROOT}
+APPDATA_ROOT:  ${APPDATA_ROOT} (app configs + Immich Postgres, system disk)
+Data:          ${DATA_ROOT} (torrents, media, Immich library + model cache — large data on the external drive)
 Owner:         ${TARGET_USER} (${TARGET_UID}:${TARGET_GID})
 Config:        ${REPO_DIR}/.env (chmod 600, gitignored)
+Hardlinks:     torrents and media share DATA_ROOT, so imports stay instant.
 EOF
 
 if [ "$VPN_ACTIVE" -eq 1 ]; then
