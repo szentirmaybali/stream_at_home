@@ -40,11 +40,11 @@ This repository is the *infrastructure*: the Compose file, the installer, the fo
 | Immich | `immich_server` | 2283 | Photo and video library |
 | Immich ML | `immich_machine_learning` | — | Smart search / face recognition |
 | Immich DB | `immich_postgres` | — | PostgreSQL 14 + VectorChord |
-| Immich cache | `immich_redis` | — | Valkey 9 |
+| Immich cache | `immich_redis` | — | Valkey 9.2.1 |
 
 Pinned versions (2026-11-23): Sonarr `4.0.20.3014-ls6`, Radarr `7.0.3.10918-ls328`,
 Prowlarr `3.0.2.5780-ls169`, qBittorrent `5.3.0_v2.1.2-ls488`,
-Jellyfin `12.4ubu2604-ls60`, Immich `v3.4.2`, Valkey `9`, Postgres `14-vectorchord0.4.3-pgvectors0.2.0`.
+Jellyfin `12.4ubu2604-ls60`, Immich `v3.4.2`, Valkey `9.2.1`, Postgres `14-vectorchord0.4.3-pgvectors0.2.0`.
 
 > Prowlarr 3.x has a known parsing issue with BitHUmen hybrid releases — see [Known issue](#known-issue-prowlarr-3x-and-bithumen).
 
@@ -104,7 +104,7 @@ flowchart LR
 
 **Pin by tag *and* digest.** `latest` tags are banned. Each image line carries an exact tag and `sha256` digest. Upgrades are a conscious edit of that line followed by `pull` and `up -d` — never an accidental side effect of a restart.
 
-**One data root, one view of it.** Everything lives under `MEDIA_ROOT`. Sonarr/Radarr see it as `/data`, qBittorrent sees `torrents/` as `/torrents`, Jellyfin sees `media/` as `/data/media`. Because downloads and the library are on the same filesystem, imports can hardlink instead of copying — instant, space-free, and seed-friendly.
+**One data root, one view of it.** Everything lives under `MEDIA_ROOT`. Sonarr/Radarr see it as `/data`, qBittorrent sees `torrents/` as `/data/torrents` — the same path the arrs use — and Jellyfin sees `media/` as `/data/media`. Because qBittorrent and the arrs agree on the download path, imports need no Remote Path Mapping. And because downloads and the library are on the same filesystem, imports can hardlink instead of copying — instant, space-free, and seed-friendly.
 
 **Containers talk by service name, not host IP.** Prowlarr reaches Sonarr at `http://sonarr:8989`; Sonarr and Radarr reach qBittorrent at `qbittorrent:8080`. Host-published ports are for *you*, not for other containers. (This one is learned the hard way: a container calling `192.168.x.x:8989` often gets nothing, while `sonarr:8989` answers immediately.)
 
@@ -195,7 +195,7 @@ Immich       http://<host-ip>:2283
 3. Installs Docker CE + the Compose plugin from Docker's official repository when missing, and starts the Docker service.
 4. Adds the user to the `docker` group (effective after the next login).
 5. Creates `.env` from `.env.example` with a random `DB_PASSWORD`, the detected UID/GID and the system timezone; `chmod 600`.
-6. Creates `MEDIA_ROOT` and the data tree with the target ownership (existing directories are left alone).
+6. Creates `MEDIA_ROOT` (with `sudo` when the parent is root-owned, then hands it to the invoking user) and the data tree with the target ownership (existing subdirectories are left alone).
 7. Pulls the pinned images, runs `docker compose up -d --remove-orphans`, and polls all six HTTP endpoints (up to ~3 minutes).
 
 ### Optional: VPN for qBittorrent
@@ -232,8 +232,8 @@ Free VPN tiers are **not** usable here — ProtonVPN Free and Windscribe Free bo
    - Radarr: `http://radarr:7878`
 
    After sync, the indexers appear in both arrs automatically.
-3. **qBittorrent** — change the default `admin` / `admin` login immediately. Set the default save path to `/torrents/completed`, incomplete downloads to `/torrents/incomplete`.
-4. **Sonarr / Radarr download client** — add qBittorrent at `qbittorrent:8080`, and use `/data/torrents/completed` / `/data/torrents/incomplete` as the paths (the same files, seen through a different mount).
+3. **qBittorrent** — change the default `admin` / `admin` login immediately. Set the default save path to `/data/torrents/completed`, incomplete downloads to `/data/torrents/incomplete`.
+4. **Sonarr / Radarr download client** — add qBittorrent at `qbittorrent:8080` and use the same `/data/torrents/completed` / `/data/torrents/incomplete` paths. No Remote Path Mapping is needed: qBittorrent and the arrs see the download directory identically.
 5. **Sonarr / Radarr root folders** — `/data/media/TV Shows` and `/data/media/Movies`.
 6. **Jellyfin** — add libraries `/data/media/Movies` and `/data/media/TV Shows`. Do not point it at `torrents/`.
 7. **Immich** — create the admin account on port `2283`.
@@ -242,9 +242,11 @@ Free VPN tiers are **not** usable here — ProtonVPN Free and Windscribe Free bo
 >
 > | Same file on disk | qBittorrent sees | Sonarr / Radarr see | Jellyfin sees |
 > |---|---|---|---|
-> | `${MEDIA_ROOT}/torrents/completed` | `/torrents/completed` | `/data/torrents/completed` | — |
+> | `${MEDIA_ROOT}/torrents/completed` | `/data/torrents/completed` | `/data/torrents/completed` | — |
 > | `${MEDIA_ROOT}/media/Movies` | — | `/data/media/Movies` | `/data/media/Movies` |
 > | `${MEDIA_ROOT}/media/TV Shows` | — | `/data/media/TV Shows` | `/data/media/TV Shows` |
+
+qBittorrent and the arrs share the same `/data/torrents/...` paths, so the download client settings line up directly — no Remote Path Mapping.
 
 ---
 
@@ -301,6 +303,16 @@ docker compose pull
 docker compose up -d
 ```
 
+### Upgrading from the previous layout
+
+qBittorrent used to mount `${MEDIA_ROOT}/torrents` at `/torrents`; it now mounts at `/data/torrents`, the same path Sonarr and Radarr use. Files on disk do not move — only the path inside the container changed, so this is a one-time, deliberate break:
+
+1. Restart qBittorrent: `docker compose up -d qbittorrent`.
+2. In **qBittorrent → Options → Downloads**, change the default save path from `/torrents/completed` to `/data/torrents/completed` and the incomplete path from `/torrents/incomplete` to `/data/torrents/incomplete`.
+3. Check the qBittorrent download client in Sonarr/Radarr: it should use `/data/torrents/completed` and `/data/torrents/incomplete`, with **no** Remote Path Mapping.
+
+Anything still pointed at `/torrents/...` will not import until it is corrected.
+
 ### Backup
 
 ```bash
@@ -342,7 +354,7 @@ docker compose up -d
 
 Prowlarr `3.0.2` mis-parses BitHUmen **hybrid** releases (the plain and hybrid variants get merged during parsing). If a search returns errors for those releases:
 
-- switch to the proven `2.7.0` or `2.6.5`: change the `prowlarr` `image:` line to `lscr.io/linuxserver/prowlarr:2.7.0`, then `docker compose pull && docker compose up -d prowlarr`; or
+- pin a proven release instead — for example `2.7.0` or `2.6.5`. The repo rule still applies: resolve the digest first with `docker buildx imagetools inspect lscr.io/linuxserver/prowlarr:2.7.0`, then write the `prowlarr` `image:` line as `lscr.io/linuxserver/prowlarr:2.7.0@sha256:…`, and apply with `docker compose pull && docker compose up -d prowlarr`; or
 - filter hybrid releases at the indexer level.
 
 nCore downloads are not affected.
@@ -360,7 +372,7 @@ nCore downloads are not affected.
 | Sonarr/Radarr cannot reach qBittorrent | host IP used instead of service name | use `qbittorrent:8080` |
 | Prowlarr app test fails | same, or wrong API key | use `http://sonarr:8989` / `http://radarr:7878` and paste the API key |
 | Immich keeps restarting | Postgres not healthy or wrong `DB_PASSWORD` | `docker compose logs database`, check `.env` was not changed after first start |
-| qBittorrent downloads fill the disk | incomplete path not set | set `/torrents/incomplete`, keep completed imports hardlinked |
+| qBittorrent downloads fill the disk | incomplete path not set | set `/data/torrents/incomplete`, keep completed imports hardlinked |
 | Jellyfin shows nothing | library points to `torrents/` or empty media folders | add `/data/media/Movies` and `/data/media/TV Shows` |
 
 ---

@@ -29,7 +29,7 @@ Minden image **tag + digest** párosra van rögzítve a
 - Sonarr `4.0.20.3014-ls6`, Radarr `7.0.3.10918-ls328`,
   Prowlarr `3.0.2.5780-ls169`, qBittorrent `5.3.0_v2.1.2-ls488`,
   Jellyfin `12.4ubu2604-ls60`
-- Immich `v3.4.2` (+ machine-learning, Postgres 14, Valkey 9)
+- Immich `v3.4.2` (+ machine-learning, Postgres 14, Valkey 9.2.1)
 
 ## Telepítés
 
@@ -63,8 +63,9 @@ A telepítő idempotens:
 3. felveszi a felhasználót a `docker` csoportba,
 4. létrehozza a `.env`-t az `.env.example` alapján, **véletlenszerű
    `DB_PASSWORD`-t generál**, beállítja az időzónát, majd `chmod 600`-t ad,
-5. szükség esetén létrehozza a `MEDIA_ROOT`-ot, majd az adatkönyvtárakat a
-   cél-UID/GID tulajdonlással (`setup-folders.sh`),
+5. szükség esetén létrehozza a `MEDIA_ROOT`-ot (root tulajdonú szülő esetén
+   `sudo`-val), majd az adatkönyvtárakat a cél-UID/GID tulajdonlással
+   (`setup-folders.sh`),
 6. letölti a pinelt image-eket, elindítja a stacket,
 7. megvárja, hogy mind a hat HTTP végpont válaszoljon, majd kiírja az URL-eket.
 
@@ -132,9 +133,10 @@ ${MEDIA_ROOT}/
     └── model-cache/    # ML modellek
 ```
 
-A konténerek ezt a gyökeret `/data` néven látják (Sonarr/Radarr),
-illetve `/data/media` (Jellyfin), `/torrents` (qBittorrent) és `/data`
-(Immich) néven.
+A konténerek az adatgyökeret részben eltérő útvonalon látják: Sonarr/Radarr
+`/data`, Jellyfin `/data/media`, qBittorrent `/data/torrents` néven.
+A qBittorrent és a két `*arr` ugyanazt a `/data/torrents/...` útvonalat látja,
+ezért az importokhoz nem kell Remote Path Mapping.
 
 ## Első beállítás
 
@@ -145,10 +147,10 @@ illetve `/data/media` (Jellyfin), `/torrents` (qBittorrent) és `/data`
    `http://sonarr:8989`, Radarr `http://radarr:7878`. A szinkron után az
    indexerek a két `*arr`-ben is megjelennek.
 3. **qBittorrent** — az alapértelmezett `admin` / `admin` jelszót **azonnal
-   cseréld ki**! A letöltési útvonal legyen `/torrents/completed`, a részleges
-   letöltéseké `/torrents/incomplete`. A Sonarr/Radarr ennek megfelelően
-   `/data/torrents/completed` útvonalat használjon, a qBittorrent kliens
-   címének pedig `qbittorrent:8080`-at.
+   cseréld ki**! A letöltési útvonal legyen `/data/torrents/completed`, a
+   részleges letöltéseké `/data/torrents/incomplete`. A Sonarr/Radarr
+   letöltőkliense ugyanezeket az útvonalakat használja, a címe pedig
+   `qbittorrent:8080` — Remote Path Mapping nem kell.
 4. **Jellyfin** — könyvtárak: `/data/media/Movies` (Filmek) és
    `/data/media/TV Shows` (Sorozatok).
 5. **Immich** — első indításkor admin fiók létrehozása a `2283`-as porton.
@@ -159,9 +161,11 @@ A Prowlarr `3.0.2` hibásan értelmezi a BitHUmen **hibrid torrent** kiadásait
 (a „sima” és a hibrid release-ek összevont parse-ja miatt). Ha ilyen találatnál
 hibát látsz, két lehetőség:
 
-- használd a fő stackben bevált `2.7.0`-t vagy `2.6.5`-öt: szerkeszd a
-  `prowlarr` `image:` sorát `lscr.io/linuxserver/prowlarr:2.7.0`-ra, majd
-  `docker compose pull && docker compose up -d prowlarr`;
+- a fő stackben bevált `2.7.0` vagy `2.6.5` verzióra állj vissza. A pin-szabály
+  itt is érvényes: előbb kérdezd le a digestet
+  (`docker buildx imagetools inspect lscr.io/linuxserver/prowlarr:2.7.0`),
+  majd a `prowlarr` `image:` sorába `lscr.io/linuxserver/prowlarr:2.7.0@sha256:…`
+  kerüljön, és `docker compose pull && docker compose up -d prowlarr`;
 - vagy kerüld a hibrid kiadásokat az indexer szintjén.
 
 A fő `arrstack` ezért fut továbbra is `2.6.5`-ön. Az nCore letöltéseket ez a
@@ -178,6 +182,22 @@ docker buildx imagetools inspect lscr.io/linuxserver/sonarr:<uj-tag>
 docker compose pull
 docker compose up -d
 ```
+
+### Korábbi telepítés frissítése (qBittorrent útvonal)
+
+A qBittorrent korábban a `${MEDIA_ROOT}/torrents` könyvtárat `/torrents` alá
+kapta, mostantól `/data/torrents` alá — ugyanoda, ahol a Sonarr/Radarr látja.
+A fájlok a lemezen nem mozdulnak el, csak a konténeren belüli útvonal változik,
+ezért ez egyszeri, szándékos törés:
+
+1. Indítsd újra a qBittorrentet: `docker compose up -d qbittorrent`.
+2. A **qBittorrent → Beállítások → Letöltések** alatt írd át az alap mentési
+   útvonalat `/torrents/completed`-ről `/data/torrents/completed`-re, a részleges
+   letöltésekét pedig `/torrents/incomplete`-ről `/data/torrents/incomplete`-re.
+3. A Sonarr/Radarr qBittorrent kliense `/data/torrents/completed` és
+   `/data/torrents/incomplete` legyen, Remote Path Mapping **nélkül**.
+
+Ami még `/torrents/...` alá mutat, az nem fog importálni, amíg át nem írod.
 
 ## Mentés
 

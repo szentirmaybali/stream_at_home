@@ -278,20 +278,17 @@ COMPOSE_HINT="docker compose ${COMPOSE_FILES[*]}"
 # ------------------------------------------------------------
 if [ ! -d "$MEDIA_ROOT" ]; then
   log "Creating data root: $MEDIA_ROOT"
-  if [ "$(id -u)" -eq 0 ]; then
-    mkdir -p "$MEDIA_ROOT"
-  else
-    mkdir -p "$MEDIA_ROOT" || die "Cannot create ${MEDIA_ROOT}. Create it manually or use MEDIA_ROOT=/path."
-  fi
+  # /srv root tulajdonú, ezért a létrehozás sudo-val megy (root módban sudo_cmd = "$@").
+  sudo_cmd mkdir -p "$MEDIA_ROOT" || die "Cannot create ${MEDIA_ROOT}. Create it manually or use MEDIA_ROOT=/path."
 fi
 
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$(id -u)" -eq 0 ] || [ ! -w "$MEDIA_ROOT" ]; then
   # Keep the data root writable for the target UID, even on re-runs.
-  chown "$TARGET_UID:$TARGET_GID" "$MEDIA_ROOT"
-  chmod 2775 "$MEDIA_ROOT" || warn "Could not set group-writable permissions on ${MEDIA_ROOT}."
-elif [ ! -w "$MEDIA_ROOT" ]; then
-  die "$MEDIA_ROOT exists but is not writable by $(id -un). Fix it with: sudo chown -R ${TARGET_UID}:${TARGET_GID} ${MEDIA_ROOT}"
+  sudo_cmd chown "$TARGET_UID:$TARGET_GID" "$MEDIA_ROOT" || die "Cannot chown ${MEDIA_ROOT} to ${TARGET_UID}:${TARGET_GID}."
+  sudo_cmd chmod 2775 "$MEDIA_ROOT" || warn "Could not set group-writable permissions on ${MEDIA_ROOT}."
 fi
+
+[ -w "$MEDIA_ROOT" ] || die "$MEDIA_ROOT exists but is not writable by $(id -un). Fix it with: sudo chown -R ${TARGET_UID}:${TARGET_GID} ${MEDIA_ROOT}"
 
 log "Preparing data directories..."
 MEDIA_ROOT="$MEDIA_ROOT" PUID="$TARGET_UID" PGID="$TARGET_GID" bash "$REPO_DIR/setup-folders.sh"
@@ -342,7 +339,7 @@ wait_http 7878  /ping                     Radarr        || FAILED=1
 wait_http 9696  /ping                     Prowlarr      || FAILED=1
 wait_http 8080  /                         qBittorrent   "$QB_TRIES" || FAILED=1
 wait_http 8096  /health                   Jellyfin      || FAILED=1
-wait_http 2283  /ping                     Immich        || FAILED=1
+wait_http 2283  /api/server/ping          Immich        || FAILED=1
 
 if [ "$VPN_ACTIVE" -eq 1 ] && [ "$FAILED" -ne 0 ]; then
   warn "qBittorrent did not answer. Check the tunnel first:"
@@ -404,9 +401,9 @@ First steps:
   2. Prowlarr: add indexers, then Settings > Apps and add Sonarr/Radarr
      using container URLs: http://sonarr:8989 and http://radarr:7878
   3. qBittorrent: change the default admin/admin password immediately!
-     Download path: /torrents/completed, incomplete: /torrents/incomplete
-  4. Sonarr/Radarr download client: qbittorrent:8080,
-     paths /data/torrents/completed and /data/torrents/incomplete
+     Download path: /data/torrents/completed, incomplete: /data/torrents/incomplete
+  4. Sonarr/Radarr download client: qbittorrent:8080, same paths:
+     /data/torrents/completed and /data/torrents/incomplete
   5. Jellyfin: add libraries /data/media/Movies and /data/media/TV Shows
   6. Immich: create the admin account at http://${HOST_IP}:2283
 
