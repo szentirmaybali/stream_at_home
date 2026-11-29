@@ -64,6 +64,10 @@ create_dir "$MEDIA_ROOT/appdata/sonarr"
 create_dir "$MEDIA_ROOT/appdata/radarr"
 create_dir "$MEDIA_ROOT/appdata/prowlarr"
 create_dir "$MEDIA_ROOT/appdata/qbittorrent"
+# LinuxServer qBittorrent reads /config/qBittorrent/config/qBittorrent.conf;
+# prepare the directory so install.sh can seed the default save paths there.
+create_dir "$MEDIA_ROOT/appdata/qbittorrent/qBittorrent"
+create_dir "$MEDIA_ROOT/appdata/qbittorrent/qBittorrent/config"
 create_dir "$MEDIA_ROOT/appdata/jellyfin"
 create_dir "$MEDIA_ROOT/media"
 create_dir "$MEDIA_ROOT/media/Movies"

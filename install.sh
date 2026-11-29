@@ -241,7 +241,7 @@ if [ "$PUID" != "$TARGET_UID" ] || [ "$PGID" != "$TARGET_GID" ]; then
 fi
 
 # ------------------------------------------------------------
-# 5b. Optional VPN overlay (docs/vpn.md)
+# 5b. Optional VPN overlay — advanced only (docs/vpn.md)
 # ------------------------------------------------------------
 COMPOSE_FILES=(-f docker-compose.yml)
 VPN_ACTIVE=0
@@ -262,12 +262,12 @@ if [ "${VPN_ENABLED:-false}" = "true" ]; then
 
   COMPOSE_FILES+=(-f docker-compose.vpn.yml)
   VPN_ACTIVE=1
-  log "VPN overlay enabled: ${VPN_SERVICE_PROVIDER} (port forwarding: ${VPN_PORT_FORWARDING:-off})"
+  log "VPN overlay enabled (advanced): ${VPN_SERVICE_PROVIDER} (port forwarding: ${VPN_PORT_FORWARDING:-off})"
   if [ "${VPN_PORT_FORWARDING:-off}" != "on" ]; then
     warn "Port forwarding is off: downloads work, but seeding will be limited. See docs/vpn.md."
   fi
 else
-  log "VPN overlay disabled (VPN_ENABLED=false)"
+  log "VPN overlay disabled (advanced only; VPN_ENABLED=false)"
 fi
 
 compose() { sudo_cmd docker compose "${COMPOSE_FILES[@]}" "$@"; }
@@ -292,6 +292,23 @@ fi
 
 log "Preparing data directories..."
 MEDIA_ROOT="$MEDIA_ROOT" PUID="$TARGET_UID" PGID="$TARGET_GID" bash "$REPO_DIR/setup-folders.sh"
+
+# Seed the LinuxServer qBittorrent config once. Save/temp paths then match
+# what Sonarr/Radarr use, so beginners only have to change the WebUI password.
+# An existing (possibly user-edited) config is never overwritten.
+QB_CONF="${MEDIA_ROOT}/appdata/qbittorrent/qBittorrent/config/qBittorrent.conf"
+if [ ! -e "$QB_CONF" ]; then
+  QB_CONF_TMP="$(mktemp)"
+  cat > "$QB_CONF_TMP" <<'EOF'
+[BitTorrent]
+Session\DefaultSavePath=/data/torrents/completed
+Session\TempPath=/data/torrents/incomplete
+Session\TempPathEnabled=true
+EOF
+  sudo_cmd install -m 0644 -o "$TARGET_UID" -g "$TARGET_GID" "$QB_CONF_TMP" "$QB_CONF"
+  rm -f "$QB_CONF_TMP"
+  log "qBittorrent default paths set to /data/torrents/completed and /data/torrents/incomplete"
+fi
 
 # ------------------------------------------------------------
 # 7. Pull and start
@@ -387,11 +404,11 @@ Config:        ${REPO_DIR}/.env (chmod 600, gitignored)
 EOF
 
 if [ "$VPN_ACTIVE" -eq 1 ]; then
-  printf 'VPN:           %s (port forwarding: %s)\n' "$VPN_SERVICE_PROVIDER" "${VPN_PORT_FORWARDING:-off}"
+  printf 'VPN:           enabled (advanced) - %s (port forwarding: %s)\n' "$VPN_SERVICE_PROVIDER" "${VPN_PORT_FORWARDING:-off}"
   printf '               exit IP: docker exec gluetun wget -qO- https://ipinfo.io/ip\n'
   printf '               docs:    docs/vpn.md\n'
 else
-  printf 'VPN:           disabled (set VPN_ENABLED=true in .env, see docs/vpn.md)\n'
+  printf 'VPN:           disabled (advanced, only if you need it) - see docs/vpn.md\n'
 fi
 
 cat <<EOF
@@ -400,12 +417,20 @@ First steps:
   1. Sonarr/Radarr: Settings > General > copy the API key
   2. Prowlarr: add indexers, then Settings > Apps and add Sonarr/Radarr
      using container URLs: http://sonarr:8989 and http://radarr:7878
-  3. qBittorrent: change the default admin/admin password immediately!
-     Download path: /data/torrents/completed, incomplete: /data/torrents/incomplete
-  4. Sonarr/Radarr download client: qbittorrent:8080, same paths:
-     /data/torrents/completed and /data/torrents/incomplete
-  5. Jellyfin: add libraries /data/media/Movies and /data/media/TV Shows
-  6. Immich: create the admin account at http://${HOST_IP}:2283
+  3. qBittorrent: open http://${HOST_IP}:8080 and set your own password.
+     LSIO 5.x creates a temporary password on first start (see
+     'docker logs qbittorrent'); older images use admin/admin. Change it
+     immediately under Tools > Options > WebUI > Password.
+     Save paths are already set: /data/torrents/completed (completed) and
+     /data/torrents/incomplete (incomplete/temp).
+  4. Sonarr/Radarr -> Download client -> qBittorrent: host qbittorrent,
+     port 8080, and the same paths: /data/torrents/completed and
+     /data/torrents/incomplete. Use the WebUI password you just set.
+  5. Sonarr/Radarr -> Root folders: /data/media/TV Shows and
+     /data/media/Movies.
+  6. Jellyfin -> Libraries: /data/media/Movies and /data/media/TV Shows
+     (do not add /data/torrents).
+  7. Immich: open http://${HOST_IP}:2283 and create the admin account.
 
 Update:        edit the image tag@digest in docker-compose.yml, then
                docker compose pull && docker compose up -d

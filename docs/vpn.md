@@ -1,6 +1,8 @@
 # Optional: routing torrents through a VPN
 
-qBittorrent can be moved behind a WireGuard tunnel with [gluetun](https://github.com/qdm12/gluetun). It is **optional and off by default**, so the stack still comes up with a plain `./install.sh` and no subscription.
+> **Not recommended for beginners.** This document is for advanced users only; a normal installation does not need a VPN. Skip this unless you specifically need to hide torrent traffic from your ISP.
+
+qBittorrent can be moved behind a WireGuard tunnel with [gluetun](https://github.com/qdm12/gluetun). It is **optional and off by default**, so the stack still comes up with a plain `./install.sh` and no subscription. The VPN block in `.env.example` is marked "ADVANCED ONLY", and the installer labels its log lines and summary accordingly.
 
 Only qBittorrent is tunnelled. Jellyfin, Immich, Sonarr, Radarr and Prowlarr stay on the normal network — they do not need a VPN, and you want them reachable on the LAN.
 

@@ -5,7 +5,8 @@
 Kis, **csak LAN-on elérhető** streaming stack Linux Mint VM-en: Sonarr, Radarr,
 Prowlarr, qBittorrent, Jellyfin és Immich. Nincs Cloudflare Tunnel, nincs
 Tailscale, nincs reverse proxy — minden közvetlenül a VM IP-jén hallgat. VPN
-alapból szintén nincs; opcionálisan a torrentforgalom alá tehető, lásd lentebb.
+alapból szintén nincs, és a normál telepítéshez nem is kell; csak haladóknak
+opcionális, lásd a dokumentum végén.
 
 Az adatok egy külön meghajtón vannak, amit a `MEDIA_ROOT` alá csatolsz
 (alapértelmezés: `/srv/stream-at-home`, a fő hoston ennek a `/data` felel meg).
@@ -65,9 +66,15 @@ A telepítő idempotens:
    `DB_PASSWORD`-t generál**, beállítja az időzónát, majd `chmod 600`-t ad,
 5. szükség esetén létrehozza a `MEDIA_ROOT`-ot (root tulajdonú szülő esetén
    `sudo`-val), majd az adatkönyvtárakat a cél-UID/GID tulajdonlással
-   (`setup-folders.sh`),
+   (`setup-folders.sh`), és előre beállítja a qBittorrent letöltési útvonalait
+   (`/data/torrents/completed`, `/data/torrents/incomplete`) — meglévő konfigot
+   nem ír felül,
 6. letölti a pinelt image-eket, elindítja a stacket,
 7. megvárja, hogy mind a hat HTTP végpont válaszoljon, majd kiírja az URL-eket.
+
+A qBittorrent konfigkönyvtárát (`appdata/qbittorrent/qBittorrent/config`) a
+`setup-folders.sh` hozza létre, a jelszót viszont a telepítő nem tudja
+beállítani: azt az első belépéskor kell megváltoztatni.
 
 Nem interaktív (pl. SSH-s) futtatáshoz:
 
@@ -79,37 +86,9 @@ A `SUDO_PASS` csak a sudo hitelesítésre szolgál, nem kerül fájlba, logba va
 commitba. Interaktív terminálban egyszerűen `./install.sh` — a sudo maga kér
 jelszót.
 
-### Opcionális: VPN a torrent alá
-
-A stack VPN nélkül is teljesen működik, de a torrentforgalom az, amit az
-internetszolgáltató jellemzően lát. Ehhez van egy külön Compose fájl, ami a
-qBittorrentet gluetun WireGuard-alagútja mögé teszi:
-
-```bash
-VPN_ENABLED=true
-VPN_SERVICE_PROVIDER=custom            # vagy protonvpn, "private internet access", ...
-WIREGUARD_PRIVATE_KEY=...
-WIREGUARD_ADDRESSES=10.2.0.2/32
-WIREGUARD_PUBLIC_KEY=...
-VPN_ENDPOINT_IP=203.0.113.10
-VPN_ENDPOINT_PORT=51820
-```
-
-Ezután `./install.sh` — a telepítő észleli a `VPN_ENABLED=true`-t, és magától
-hozzáadja a `docker-compose.vpn.yml` overlay-t. Telepítő nélkül:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
-```
-
-A qBittorrent a gluetun hálózati névterében fut, tehát nem tud kikerülni az
-alagutat: a WebUI marad a `:8080`-on, a Sonarr/Radarr továbbra is a
-`qbittorrent:8080` címet használja, és ha az alagút elszáll, nincs forgalom —
-nem szivárog ki a lakásos IP.
-
-Az **ingyenes csomagok ide nem jók**: a ProtonVPN Free és a Windscribe Free is
-kizárja a P2P-t. A szolgáltatókról (port forwarding), a kill switch
-teszteléséről és a hibakeresésről a [docs/vpn.md](docs/vpn.md) szól.
+A stack VPN nélkül is teljesen működik. A WireGuard-alagút csak opcionális,
+haladó beállítás — kezdőknek nem kell, részletek a dokumentum végén, a
+[Haladó / Opcionális](#haladó--opcionális) szakaszban.
 
 ## Adatok
 
@@ -146,14 +125,20 @@ ezért az importokhoz nem kell Remote Path Mapping.
    a szolgáltatásnevet kell használni**, ne a host IP-jét: Sonarr
    `http://sonarr:8989`, Radarr `http://radarr:7878`. A szinkron után az
    indexerek a két `*arr`-ben is megjelennek.
-3. **qBittorrent** — az alapértelmezett `admin` / `admin` jelszót **azonnal
-   cseréld ki**! A letöltési útvonal legyen `/data/torrents/completed`, a
-   részleges letöltéseké `/data/torrents/incomplete`. A Sonarr/Radarr
-   letöltőkliense ugyanezeket az útvonalakat használja, a címe pedig
-   `qbittorrent:8080` — Remote Path Mapping nem kell.
-4. **Jellyfin** — könyvtárak: `/data/media/Movies` (Filmek) és
-   `/data/media/TV Shows` (Sorozatok).
-5. **Immich** — első indításkor admin fiók létrehozása a `2283`-as porton.
+3. **qBittorrent** — **azonnal cseréld ki a WebUI jelszavát**: az LSIO 5.x
+   ideiglenes jelszót ír a logba az első indításkor (`docker logs qbittorrent`),
+   régebbi image-eknél `admin` / `admin` a belépés. A letöltési útvonalak már be
+   vannak állítva: `/data/torrents/completed` és `/data/torrents/incomplete` —
+   ezeket nem kell kézzel beállítani.
+4. **Sonarr / Radarr letöltőkliens** — qBittorrent, gazdagép `qbittorrent`,
+   port `8080`, az előző pontban lévő útvonalakkal és az új WebUI jelszóval.
+   Remote Path Mapping nem kell: a qBittorrent és a két `*arr` ugyanazt a
+   `/data/torrents/...` útvonalat látja.
+5. **Sonarr / Radarr root folderek** — `/data/media/TV Shows` és
+   `/data/media/Movies`.
+6. **Jellyfin** — könyvtárak: `/data/media/Movies` (Filmek) és
+   `/data/media/TV Shows` (Sorozatok). Ne a `torrents/` könyvtárat add hozzá!
+7. **Immich** — első indításkor admin fiók létrehozása a `2283`-as porton.
 
 ## Ismert probléma — Prowlarr 3.x és a BitHUmen
 
@@ -188,7 +173,9 @@ docker compose up -d
 A qBittorrent korábban a `${MEDIA_ROOT}/torrents` könyvtárat `/torrents` alá
 kapta, mostantól `/data/torrents` alá — ugyanoda, ahol a Sonarr/Radarr látja.
 A fájlok a lemezen nem mozdulnak el, csak a konténeren belüli útvonal változik,
-ezért ez egyszeri, szándékos törés:
+ezért ez egyszeri, szándékos törés. Friss telepítésnél a telepítő ezeket az
+útvonalakat már beírja a `qBittorrent.conf`-ba; az alábbi lépések csak régi
+konfig átvitelekor kellenek:
 
 1. Indítsd újra a qBittorrentet: `docker compose up -d qbittorrent`.
 2. A **qBittorrent → Beállítások → Letöltések** alatt írd át az alap mentési
@@ -225,6 +212,8 @@ Immich adatbázisa nem olvasható — a `.env`-t külön, biztonságos helyen is
 ## Biztonság
 
 - A stack **csak LAN-on** hallgat; nincs Cloudflare, nincs nyilvános domain.
+- A qBittorrent WebUI jelszavát az első belépéskor kell beállítani: a telepítő
+  az útvonalakat előre beállítja, a jelszót nem állítja be helyetted.
 - A `6881` port TCP+UDP nyitva van a VM-en a torrent forgalomhoz. Ha nem
   kell WAN-elérés, a routeren ne forwardold, illetve a Compose-ban töröld a
   két `6881` sorát.
@@ -250,3 +239,42 @@ jelentkezz ki és vissza a VM-re (a csoporttagság csak új sessionben él).
 Ha a `.env` más felhasználóhoz tartozik (a `PUID`/`PGID` nem a te UID/GID-d),
 a telepítő leáll. Futtasd a tulajdonos felhasználóként, töröld a `.env`-et az
 újrageneráláshoz, vagy írd át benne a `PUID`/`PGID` értéket.
+
+## Haladó / Opcionális
+
+Ez a rész csak haladó felhasználóknak szól. Kezdőknek nem kell VPN — a normál
+telepítéshez nem szükséges, nyugodtan átugorható.
+
+### Opcionális: VPN a torrent alá
+
+A torrentforgalom az, amit az internetszolgáltató jellemzően lát. Ehhez van
+egy külön Compose fájl, ami a qBittorrentet gluetun WireGuard-alagútja mögé
+teszi (a `.env.example` VPN blokkja is „ADVANCED ONLY” jelöléssel szerepel):
+
+```bash
+VPN_ENABLED=true
+VPN_SERVICE_PROVIDER=custom            # vagy protonvpn, "private internet access", ...
+WIREGUARD_PRIVATE_KEY=...
+WIREGUARD_ADDRESSES=10.2.0.2/32
+WIREGUARD_PUBLIC_KEY=...
+VPN_ENDPOINT_IP=203.0.113.10
+VPN_ENDPOINT_PORT=51820
+```
+
+Feltétel: Docker Compose 2.24 vagy újabb, és `/dev/net/tun` a hoston. Ezután
+`./install.sh` — a telepítő észleli a `VPN_ENABLED=true`-t, magától hozzáadja a
+`docker-compose.vpn.yml` overlay-t, és a logban, valamint a végösszegzésben
+„(advanced)” jelöléssel látszódik. Telepítő nélkül:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
+```
+
+A qBittorrent a gluetun hálózati névterében fut, tehát nem tud kikerülni az
+alagutat: a WebUI marad a `:8080`-on, a Sonarr/Radarr továbbra is a
+`qbittorrent:8080` címet használja, és ha az alagút elszáll, nincs forgalom —
+nem szivárog ki a lakásos IP.
+
+Az **ingyenes csomagok ide nem jók**: a ProtonVPN Free és a Windscribe Free is
+kizárja a P2P-t. A szolgáltatókról (port forwarding), a kill switch
+teszteléséről és a hibakeresésről a [docs/vpn.md](docs/vpn.md) szól.

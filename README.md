@@ -21,9 +21,9 @@ This repository is the *infrastructure*: the Compose file, the installer, the fo
 - **Playback that just works** — Jellyfin scans only the finished `Movies` / `TV Shows` folders, never the download directory.
 - **Photos included** — Immich runs alongside with its own Postgres, Valkey and machine-learning container.
 - **Reproducible** — every image is pinned to `tag@sha256:…`, so a `pull` six months later gives you the same stack.
-- **Idempotent installer** — one script installs Docker, creates the `.env` with a generated database password, prepares the folders, starts everything and waits for health.
+- **Idempotent installer** — one script installs Docker, creates the `.env` with a generated database password, prepares the folders (including qBittorrent's save paths), starts everything and waits for health.
 - **Predictable storage** — a single `${MEDIA_ROOT}` with a fixed tree keeps hardlinks and atomic moves inside one filesystem.
-- **VPN opt-in** — one extra Compose file puts qBittorrent behind a WireGuard tunnel with a real kill switch, while the rest of the stack stays on the LAN.
+- **VPN opt-in (advanced)** — one extra Compose file puts qBittorrent behind a WireGuard tunnel with a real kill switch, while the rest of the stack stays on the LAN. Not needed for the standard setup; see [Advanced / Optional](#advanced--optional).
 
 ---
 
@@ -100,7 +100,7 @@ flowchart LR
 
 **LAN-only by default.** No Cloudflare Tunnel, no Tailscale, no reverse proxy. Every UI listens on the host's LAN IP. That is a deliberate constraint, not an unfinished feature: these tools were never designed to face the internet, and a homelab does not need to.
 
-**VPN is opt-in, and only for egress.** Torrent traffic is the one thing that leaves the house in a way you might not want your ISP to see. `docker-compose.vpn.yml` puts **qBittorrent only** behind gluetun's WireGuard tunnel: the container shares the tunnel's network namespace, so it has no route around it, and gluetun's firewall drops packets when the tunnel dies. Jellyfin, Immich and the arrs stay direct, because tunnelling a media server only adds latency and breaks LAN discovery.
+**The VPN is an optional overlay for advanced users.** The standard, beginner-facing install is LAN-only and needs no tunnel. If you do need to hide torrent egress from your ISP, `docker-compose.vpn.yml` puts **qBittorrent only** behind gluetun's WireGuard tunnel: the container shares the tunnel's network namespace, so it has no route around it, and gluetun's firewall drops packets when the tunnel dies. Jellyfin, Immich and the arrs stay direct, because tunnelling a media server only adds latency and breaks LAN discovery. Details at [Advanced / Optional](#advanced--optional).
 
 **Pin by tag *and* digest.** `latest` tags are banned. Each image line carries an exact tag and `sha256` digest. Upgrades are a conscious edit of that line followed by `pull` and `up -d` — never an accidental side effect of a restart.
 
@@ -121,13 +121,13 @@ flowchart LR
 ```text
 .
 ├── docker-compose.yml    # 9 services, pinned images, health checks, log caps
-├── docker-compose.vpn.yml  # optional overlay: qBittorrent behind WireGuard
-├── install.sh            # idempotent installer (Docker, .env, folders, start, wait)
+├── docker-compose.vpn.yml  # optional (advanced) overlay: qBittorrent behind WireGuard
+├── install.sh            # idempotent installer (Docker, .env, folders, qBittorrent paths, start, wait)
 ├── setup-folders.sh      # creates the data tree under MEDIA_ROOT
 ├── .env.example          # template; the real .env is generated and gitignored
 ├── README.md             # this file
 ├── README.hu.md          # Hungarian version
-├── docs/vpn.md           # VPN setup, providers, kill-switch test
+├── docs/vpn.md           # (advanced) VPN setup, providers, kill-switch test
 ├── docs/screenshots/     # screenshots used by the README
 └── LICENSE               # GPL-3.0
 ```
@@ -196,31 +196,10 @@ Immich       http://<host-ip>:2283
 4. Adds the user to the `docker` group (effective after the next login).
 5. Creates `.env` from `.env.example` with a random `DB_PASSWORD`, the detected UID/GID and the system timezone; `chmod 600`.
 6. Creates `MEDIA_ROOT` (with `sudo` when the parent is root-owned, then hands it to the invoking user) and the data tree with the target ownership (existing subdirectories are left alone).
-7. Pulls the pinned images, runs `docker compose up -d --remove-orphans`, and polls all six HTTP endpoints (up to ~3 minutes).
+7. Seeds `appdata/qbittorrent/qBittorrent/config/qBittorrent.conf` when it is missing, with `/data/torrents/completed` and `/data/torrents/incomplete` as the save paths. An existing (possibly user-edited) config is never overwritten.
+8. Pulls the pinned images, runs `docker compose up -d --remove-orphans`, and polls all six HTTP endpoints (up to ~3 minutes).
 
-### Optional: VPN for qBittorrent
-
-The stack runs fine without a VPN, but torrent traffic is the one thing you may not want your ISP to see. Set the flag and a WireGuard config in `.env`:
-
-```bash
-VPN_ENABLED=true
-VPN_SERVICE_PROVIDER=custom            # or protonvpn, "private internet access", ...
-WIREGUARD_PRIVATE_KEY=...
-WIREGUARD_ADDRESSES=10.2.0.2/32
-WIREGUARD_PUBLIC_KEY=...
-VPN_ENDPOINT_IP=203.0.113.10
-VPN_ENDPOINT_PORT=51820
-```
-
-Re-run `./install.sh` — it notices `VPN_ENABLED=true` and adds the overlay automatically. Without the installer:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
-```
-
-qBittorrent then runs inside gluetun's network namespace: the WebUI stays on `:8080`, Sonarr and Radarr keep using `qbittorrent:8080`, and a dead tunnel means no traffic instead of a leak.
-
-Free VPN tiers are **not** usable here — ProtonVPN Free and Windscribe Free both exclude P2P. [docs/vpn.md](docs/vpn.md) covers providers with port forwarding, the kill-switch test and troubleshooting.
+The stack runs fine without a VPN. The tunnel is an optional, advanced-only extra — see [Advanced / Optional](#advanced--optional) at the end of this document.
 
 ---
 
@@ -232,7 +211,7 @@ Free VPN tiers are **not** usable here — ProtonVPN Free and Windscribe Free bo
    - Radarr: `http://radarr:7878`
 
    After sync, the indexers appear in both arrs automatically.
-3. **qBittorrent** — change the default `admin` / `admin` login immediately. Set the default save path to `/data/torrents/completed`, incomplete downloads to `/data/torrents/incomplete`.
+3. **qBittorrent** — change the WebUI password immediately (check the container logs for a temporary password on first start, LSIO 5.x; older images use `admin` / `admin`). Download/save paths are preconfigured to `/data/torrents/completed` and `/data/torrents/incomplete` — no manual setup needed.
 4. **Sonarr / Radarr download client** — add qBittorrent at `qbittorrent:8080` and use the same `/data/torrents/completed` / `/data/torrents/incomplete` paths. No Remote Path Mapping is needed: qBittorrent and the arrs see the download directory identically.
 5. **Sonarr / Radarr root folders** — `/data/media/TV Shows` and `/data/media/Movies`.
 6. **Jellyfin** — add libraries `/data/media/Movies` and `/data/media/TV Shows`. Do not point it at `torrents/`.
@@ -305,7 +284,7 @@ docker compose up -d
 
 ### Upgrading from the previous layout
 
-qBittorrent used to mount `${MEDIA_ROOT}/torrents` at `/torrents`; it now mounts at `/data/torrents`, the same path Sonarr and Radarr use. Files on disk do not move — only the path inside the container changed, so this is a one-time, deliberate break:
+qBittorrent used to mount `${MEDIA_ROOT}/torrents` at `/torrents`; it now mounts at `/data/torrents`, the same path Sonarr and Radarr use. Files on disk do not move — only the path inside the container changed, so this is a one-time, deliberate break. Fresh installs already get the paths below seeded into `qBittorrent.conf` by the installer; follow this section only when carrying over an older config:
 
 1. Restart qBittorrent: `docker compose up -d qbittorrent`.
 2. In **qBittorrent → Options → Downloads**, change the default save path from `/torrents/completed` to `/data/torrents/completed` and the incomplete path from `/torrents/incomplete` to `/data/torrents/incomplete`.
@@ -343,7 +322,7 @@ docker compose up -d
 ## Security notes
 
 - **LAN only.** Nothing is forwarded to the internet by this repo. The `6881` port is open on the host for torrent traffic; do not port-forward it unless you actually need WAN peers.
-- **No default passwords.** The database password is generated per install. qBittorrent's `admin` / `admin` must be changed on first login — the installer cannot do it for you.
+- **No default passwords.** The database password is generated per install. Set your own qBittorrent WebUI password on first login — the installer preconfigures the save paths but cannot set the password. LSIO 5.x logs a temporary password on first start.
 - **Secrets stay out of git.** `.env` is gitignored and `chmod 600`; `.env.example` contains placeholders only.
 - **If you ever expose a UI,** put an authenticating proxy in front of it (Cloudflare Access, Authelia, Traefik + forward-auth). None of these apps are safe to publish raw.
 - **LinuxServer containers run as the invoking user's UID/GID** (`PUID`/`PGID`, detected and written by the installer), so media and download files stay owned by you rather than root. Immich manages its own storage and database permissions.
@@ -372,7 +351,7 @@ nCore downloads are not affected.
 | Sonarr/Radarr cannot reach qBittorrent | host IP used instead of service name | use `qbittorrent:8080` |
 | Prowlarr app test fails | same, or wrong API key | use `http://sonarr:8989` / `http://radarr:7878` and paste the API key |
 | Immich keeps restarting | Postgres not healthy or wrong `DB_PASSWORD` | `docker compose logs database`, check `.env` was not changed after first start |
-| qBittorrent downloads fill the disk | incomplete path not set | set `/data/torrents/incomplete`, keep completed imports hardlinked |
+| qBittorrent downloads fill the disk | incomplete path was changed or an old config was restored | reset it to the preconfigured `/data/torrents/incomplete`, keep completed imports hardlinked |
 | Jellyfin shows nothing | library points to `torrents/` or empty media folders | add `/data/media/Movies` and `/data/media/TV Shows` |
 
 ---
@@ -393,6 +372,36 @@ Suggested files and captions are listed in docs/screenshots/README.md.
 -->
 
 *Screenshots are on the way — the stack is documented first, the pretty pictures second.*
+
+---
+
+## Advanced / Optional
+
+This is optional and intended for advanced users. Beginners should skip this — a normal install needs no VPN.
+
+### Optional: VPN for qBittorrent
+
+Torrent traffic is the one thing you may not want your ISP to see. Set the flag and a WireGuard config in `.env` (the VPN block in `.env.example` is marked "ADVANCED ONLY"):
+
+```bash
+VPN_ENABLED=true
+VPN_SERVICE_PROVIDER=custom            # or protonvpn, "private internet access", ...
+WIREGUARD_PRIVATE_KEY=...
+WIREGUARD_ADDRESSES=10.2.0.2/32
+WIREGUARD_PUBLIC_KEY=...
+VPN_ENDPOINT_IP=203.0.113.10
+VPN_ENDPOINT_PORT=51820
+```
+
+Requires Docker Compose 2.24 or newer and `/dev/net/tun` on the host. Re-run `./install.sh` — it notices `VPN_ENABLED=true` and adds the overlay automatically, marking it "(advanced)" in the log and summary. Without the installer:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.vpn.yml up -d
+```
+
+qBittorrent then runs inside gluetun's network namespace: the WebUI stays on `:8080`, Sonarr and Radarr keep using `qbittorrent:8080`, and a dead tunnel means no traffic instead of a leak.
+
+Free VPN tiers are **not** usable here — ProtonVPN Free and Windscribe Free both exclude P2P. [docs/vpn.md](docs/vpn.md) covers providers with port forwarding, the kill-switch test and troubleshooting.
 
 ---
 
