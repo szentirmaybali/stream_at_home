@@ -46,8 +46,6 @@ Pinned versions (2026-11-23): Sonarr `4.0.20.3014-ls6`, Radarr `7.0.3.10918-ls32
 Prowlarr `3.0.2.5780-ls169`, qBittorrent `5.3.0_v2.1.2-ls488`,
 Jellyfin `12.4ubu2604-ls60`, Immich `v3.4.2`, Valkey `9.2.1`, Postgres `14-vectorchord0.4.3-pgvectors0.2.0`.
 
-> Prowlarr 3.x has a known parsing issue with BitHUmen hybrid releases — see [Known issue](#known-issue-prowlarr-3x-and-bithumen).
-
 ---
 
 ## Architecture
@@ -326,17 +324,6 @@ docker compose up -d
 - **Secrets stay out of git.** `.env` is gitignored and `chmod 600`; `.env.example` contains placeholders only.
 - **If you ever expose a UI,** put an authenticating proxy in front of it (Cloudflare Access, Authelia, Traefik + forward-auth). None of these apps are safe to publish raw.
 - **LinuxServer containers run as the invoking user's UID/GID** (`PUID`/`PGID`, detected and written by the installer), so media and download files stay owned by you rather than root. Immich manages its own storage and database permissions.
-
----
-
-## Known issue: Prowlarr 3.x and BitHUmen
-
-Prowlarr `3.0.2` mis-parses BitHUmen **hybrid** releases (the plain and hybrid variants get merged during parsing). If a search returns errors for those releases:
-
-- pin a proven release instead — for example `2.7.0` or `2.6.5`. The repo rule still applies: resolve the digest first with `docker buildx imagetools inspect lscr.io/linuxserver/prowlarr:2.7.0`, then write the `prowlarr` `image:` line as `lscr.io/linuxserver/prowlarr:2.7.0@sha256:…`, and apply with `docker compose pull && docker compose up -d prowlarr`; or
-- filter hybrid releases at the indexer level.
-
-nCore downloads are not affected.
 
 ---
 

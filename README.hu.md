@@ -140,22 +140,6 @@ ezért az importokhoz nem kell Remote Path Mapping.
    `/data/media/TV Shows` (Sorozatok). Ne a `torrents/` könyvtárat add hozzá!
 7. **Immich** — első indításkor admin fiók létrehozása a `2283`-as porton.
 
-## Ismert probléma — Prowlarr 3.x és a BitHUmen
-
-A Prowlarr `3.0.2` hibásan értelmezi a BitHUmen **hibrid torrent** kiadásait
-(a „sima” és a hibrid release-ek összevont parse-ja miatt). Ha ilyen találatnál
-hibát látsz, két lehetőség:
-
-- a fő stackben bevált `2.7.0` vagy `2.6.5` verzióra állj vissza. A pin-szabály
-  itt is érvényes: előbb kérdezd le a digestet
-  (`docker buildx imagetools inspect lscr.io/linuxserver/prowlarr:2.7.0`),
-  majd a `prowlarr` `image:` sorába `lscr.io/linuxserver/prowlarr:2.7.0@sha256:…`
-  kerüljön, és `docker compose pull && docker compose up -d prowlarr`;
-- vagy kerüld a hibrid kiadásokat az indexer szintjén.
-
-A fő `arrstack` ezért fut továbbra is `2.6.5`-ön. Az nCore letöltéseket ez a
-probléma nem érinti.
-
 ## Frissítés
 
 A digestek miatt a `latest` nem frissít magától. A frissítés szándékos:
